@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4:6 Photo Crop &amp; Compress</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f6f6;
+      --surface: #ffffff;
+      --text: #1a1a1a;
+      --muted: #5c5c5c;
+      --border: #d4d4d4;
+      --accent: #1a1a1a;
+      --accent-text: #ffffff;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121212;
+        --surface: #1e1e1e;
+        --text: #f0f0f0;
+        --muted: #a3a3a3;
+        --border: #3a3a3a;
+        --accent: #f0f0f0;
+        --accent-text: #121212;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 2rem 1rem;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    main {
+      max-width: 520px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.4rem;
+    }
+
+    .subtitle {
+      margin: 0 0 1.5rem;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .dropzone {
+      display: block;
+      padding: 2rem 1.25rem;
+      border: 2px dashed var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      text-align: center;
+      cursor: pointer;
+    }
+
+    .dropzone.dragover {
+      border-color: var(--text);
+    }
+
+    .dropzone input[type="file"] {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+    }
+
+    .dropzone strong {
+      display: block;
+      margin-bottom: 0.25rem;
+    }
+
+    .dropzone span {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    #status {
+      margin: 1rem 0 0;
+      font-size: 0.92rem;
+      color: var(--muted);
+      min-height: 1.4em;
+    }
+
+    #status.error {
+      color: #c62828;
+    }
+
+    #result {
+      margin-top: 1.25rem;
+      padding: 1rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+
+    #result[hidden] {
+      display: none;
+    }
+
+    .preview-wrap {
+      text-align: center;
+      margin-bottom: 0.9rem;
+    }
+
+    #preview {
+      display: inline-block;
+      max-width: 100%;
+      max-height: 60vh;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }
+
+    #stats {
+      margin: 0 0 1rem;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .actions {
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+
+    .btn,
+    button {
+      display: inline-block;
+      padding: 0.55rem 1rem;
+      border-radius: 6px;
+      font: inherit;
+      font-size: 0.92rem;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: var(--accent);
+      font-weight: 500;
+    }
+
+    .btn:focus-visible,
+    button:focus-visible,
+    .dropzone:focus-within {
+      outline: 2px solid var(--text);
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>4:6 Photo Crop &amp; Compress</h1>
+    <p class="subtitle">Auto-crops any photo to 4:6 portrait, compresses under 2 MB, and downloads locally. Nothing is uploaded to a server.</p>
+
+    <label class="dropzone" id="dropzone" for="fileInput">
+      <input id="fileInput" type="file" accept="image/*" />
+      <strong>Choose a photo or drag &amp; drop it here</strong>
+      <span>JPEG, PNG, WebP, GIF, BMP, etc.</span>
+    </label>
+
+    <p id="status" aria-live="polite"></p>
+
+    <section id="result" hidden>
+      <div class="preview-wrap">
+        <img id="preview" alt="Cropped 4:6 preview" />
+      </div>
+      <p id="stats"></p>
+      <div class="actions">
+        <a id="downloadLink" class="btn btn-primary" download>Download JPG</a>
+        <button id="resetBtn" type="button">Clear</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const TARGET_RATIO = 4 / 6; // portrait 4:6 (2:3)
+    const MAX_BYTES = 2_000_000; // strictly under both 2 MB (decimal) and 2 MiB (binary)
+
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('fileInput');
+    const statusEl = document.getElementById('status');
+    const resultEl = document.getElementById('result');
+    const previewEl = document.getElementById('preview');
+    const statsEl = document.getElementById('stats');
+    const downloadLink = document.getElementById('downloadLink');
+    const resetBtn = document.getElementById('resetBtn');
+
+    let currentUrl = null;
+    let activeJobId = 0;
+
+    function formatBytes(bytes) {
+      if (bytes >= 1_000_000) {
+        return `${(bytes / 1_000_000).toFixed(2)} MB`;
+      }
+      return `${(bytes / 1000).toFixed(1)} KB`;
+    }
+
+    function setStatus(message, isError = false) {
+      statusEl.textContent = message;
+      statusEl.classList.toggle('error', isError);
+    }
+
+    function revokeCurrentUrl() {
+      if (currentUrl) {
+        URL.revokeObjectURL(currentUrl);
+        currentUrl = null;
+      }
+    }
+
+    function getOutputName(fileName) {
+      const dot = fileName.lastIndexOf('.');
+      const base = dot > 0 ? fileName.slice(0, dot) : fileName;
+      return `${base || 'photo'}-4x6.jpg`;
+    }
+
+    async function decodeImage(file) {
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+          return {
+            source: bitmap,
+            width: bitmap.width,
+            height: bitmap.height,
+            cleanup: () => bitmap.close()
+          };
+        } catch {
+          // Fall back to HTMLImageElement if createImageBitmap fails on this format/browser
+        }
+      }
+
+      const url = URL.createObjectURL(file);
+      try {
+        const img = new Image();
+        img.decoding = 'async';
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = () => reject(new Error('Could not read this image. Try JPEG, PNG, or WebP.'));
+          img.src = url;
+        });
+        return {
+          source: img,
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+          cleanup: () => URL.revokeObjectURL(url)
+        };
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        throw err;
+      }
+    }
+
+    function getCenterCrop(srcW, srcH) {
+      const srcRatio = srcW / srcH;
+      if (srcRatio > TARGET_RATIO) {
+        const sw = srcH * TARGET_RATIO;
+        return { sx: (srcW - sw) / 2, sy: 0, sw, sh: srcH };
+      }
+      const sh = srcW / TARGET_RATIO;
+      return { sx: 0, sy: (srcH - sh) / 2, sw: srcW, sh };
+    }
+
+    function encodeCanvas(canvas, quality) {
+      return new Promise((resolve, reject) => {
+        canvas.toBlob(
+          (blob) => (blob ? resolve(blob) : reject(new Error('Failed to encode image as JPEG.'))),
+          'image/jpeg',
+          quality
+        );
+      });
+    }
+
+    async function compressUnderLimit(source, crop) {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Canvas 2D is not available in this browser.');
+      }
+
+      let scale = 1;
+      for (let step = 0; step < 12; step++) {
+        const height = Math.max(3, Math.round(crop.sh * scale));
+        const width = Math.max(2, Math.round(height * TARGET_RATIO));
+
+        canvas.width = width;
+        canvas.height = height;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, width, height);
+
+        const highBlob = await encodeCanvas(canvas, 0.92);
+        if (highBlob.size <= MAX_BYTES) {
+          return { blob: highBlob, width, height, quality: 0.92 };
+        }
+
+        const minQuality = step < 11 ? 0.5 : 0.1;
+        const lowBlob = await encodeCanvas(canvas, minQuality);
+        if (lowBlob.size <= MAX_BYTES) {
+          let lo = minQuality;
+          let hi = 0.92;
+          let bestBlob = lowBlob;
+          let bestQuality = minQuality;
+
+          for (let i = 0; i < 8; i++) {
+            const mid = (lo + hi) / 2;
+            const candidate = await encodeCanvas(canvas, mid);
+            if (candidate.size <= MAX_BYTES) {
+              bestBlob = candidate;
+              bestQuality = mid;
+              lo = mid;
+            } else {
+              hi = mid;
+            }
+          }
+
+          return { blob: bestBlob, width, height, quality: bestQuality };
+        }
+
+        scale *= 0.85;
+      }
+
+      throw new Error('Could not compress this image under 2 MB.');
+    }
+
+    async function handleFile(file) {
+      if (!file) return;
+      if (file.type && !file.type.startsWith('image/')) {
+        setStatus('Please select an image file.', true);
+        return;
+      }
+
+      const jobId = ++activeJobId;
+      resultEl.hidden = true;
+      setStatus('Processing...');
+
+      let decoded = null;
+      try {
+        decoded = await decodeImage(file);
+        if (jobId !== activeJobId) return;
+
+        const crop = getCenterCrop(decoded.width, decoded.height);
+        const output = await compressUnderLimit(decoded.source, crop);
+        if (jobId !== activeJobId) return;
+
+        revokeCurrentUrl();
+        currentUrl = URL.createObjectURL(output.blob);
+
+        previewEl.src = currentUrl;
+        downloadLink.href = currentUrl;
+        downloadLink.download = getOutputName(file.name);
+        statsEl.textContent =
+          `Original: ${decoded.width}\u00d7${decoded.height} (${formatBytes(file.size)}) \u2192 ` +
+          `Output: ${output.width}\u00d7${output.height} (${formatBytes(output.blob.size)}, JPEG q=${Math.round(output.quality * 100)}%)`;
+
+        resultEl.hidden = false;
+        setStatus('Done.');
+      } catch (err) {
+        if (jobId !== activeJobId) return;
+        setStatus(err instanceof Error ? err.message : 'Something went wrong processing the photo.', true);
+      } finally {
+        if (decoded) decoded.cleanup();
+      }
+    }
+
+    fileInput.addEventListener('change', () => {
+      handleFile(fileInput.files && fileInput.files[0]);
+      fileInput.value = '';
+    });
+
+    resetBtn.addEventListener('click', () => {
+      activeJobId++;
+      revokeCurrentUrl();
+      previewEl.removeAttribute('src');
+      downloadLink.removeAttribute('href');
+      resultEl.hidden = true;
+      setStatus('');
+    });
+
+    for (const eventName of ['dragover', 'drop']) {
+      window.addEventListener(eventName, (e) => e.preventDefault());
+    }
+
+    dropzone.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('dragover');
+    });
+
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      handleFile(file);
+    });
+  </script>
+</body>
+</html>
